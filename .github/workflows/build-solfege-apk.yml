@@ -21,6 +21,9 @@ jobs:
       - name: Accepter les licences Android (SDK deja present sur ubuntu-latest)
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      - name: Installer la plateforme Android 34
+        run: "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -33,7 +36,7 @@ jobs:
           mkdir -p app $M/java/com/solfege/master $M/res/values $M/res/layout $M/res/drawable
           mv app-build.gradle app/build.gradle
           mv AndroidManifest.xml $M/
-          mv MainActivity.java MusicStaffView.java SoundSynthesizer.java $M/java/com/solfege/master/
+          mv MainActivity.java MusicStaffView.java SoundSynthesizer.java Score.java Lessons.java Songs.java $M/java/com/solfege/master/
           mv colors.xml styles.xml $M/res/values/
           mv activity_main.xml $M/res/layout/
           mv btn_primary.xml btn_soft.xml card_bg.xml chip_bg.xml hero_bg.xml nav_bar_bg.xml nav_selected.xml $M/res/drawable/
