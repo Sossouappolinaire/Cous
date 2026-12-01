@@ -2,73 +2,125 @@ package com.solfege.master;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
-import android.speech.tts.TextToSpeech;
-import android.widget.Toast;
-import androidx.annotation.NonNull;
-import java.text.Normalizer;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.text.Html;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import java.text.Normalizer;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 
 public class MainActivity extends AppCompatActivity {
 
+    private static final int REQ_AUDIO = 101;
+    private static final String PREFS = "solfege";
+
+    private static final String[] NOTE_NAMES = {"do", "ré", "mi", "fa", "sol", "la", "si"};
+    private static final String[] NOTE_DISPLAY = {"Do", "Ré", "Mi", "Fa", "Sol", "La", "Si"};
+
+    private static final int[] TEMPOS = {900, 650, 450};
+    private static final String[] TEMPO_LABELS = {"🐢 Tempo lent", "🚶 Tempo moyen", "🏃 Tempo vif"};
+
+    private static final String[] PUPITRE_NAMES = {"Soprano", "Alto", "Ténor", "Basse"};
+    private static final String[] PUPITRE_INFO = {
+        "Soprano : voix de femme aiguë, clé de sol. Elle porte la mélodie. Étendue habituelle : do4 à la5.",
+        "Alto : voix de femme grave, clé de sol. Elle chante souvent une tierce ou une sixte sous le soprano. Étendue habituelle : sol3 à ré5.",
+        "Ténor : voix d'homme aiguë, écrite en clé de sol avec un petit 8 (la note sonne une octave plus bas que ce qui est écrit). Étendue habituelle : do3 à sol4.",
+        "Basse : voix d'homme grave, clé de fa. Elle chante le plus souvent la fondamentale de l'accord. Étendue habituelle : mi2 à ré4."
+    };
+
+    // vues
     private MusicStaffView staffView;
-    private TextView tvStaffHeader, tvExoFeedback, tvScore, tvChantFeedback;
-    private LinearLayout layoutCours, layoutExo, layoutChant;
+    private HorizontalScrollView scrollStaff;
+    private ScrollView scrollMain;
+    private TextView tvStaffHeader, tvExoFeedback, tvScore, tvChantFeedback, tvChantInfo;
+    private TextView tvLessonTitle, tvLessonBody, tvExampleInfo, btnLessonList;
+    private TextView btnToggleClef, btnTimbre, btnTempo, btnShowAll;
+    private LinearLayout layoutCours, layoutExo, layoutChant, layoutExamples, layoutLessonNav;
     private TextView btnModeCours, btnModeExo, btnModeChant;
 
-    private final String[] NOTE_NAMES = {"do", "ré", "mi", "fa", "sol", "la", "si"};
-    private final String[] NOTE_DISPLAY = {"Do", "Ré", "Mi", "Fa", "Sol", "La", "Si"};
-    private int currentTargetNote = 4;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Random random = new Random();
+
+    // état général
+    private int tab = 1;
     private int scoreCorrect = 0;
     private int scoreTotal = 0;
     private boolean isSongModeVoice = false;
 
-    private final List<Integer> songSoprano = Arrays.asList(2, 2, 3, 4, 4, 3, 2, 1);
-    private final List<Integer> songAlto    = Arrays.asList(0, 0, 1, 2, 2, 1, 0, 0);
-    private final List<Integer> songTenor   = Arrays.asList(4, 4, 4, 4, 4, 4, 4, 5);
-    private final List<Integer> songBasse   = Arrays.asList(0, 0, 3, 0, 0, 3, 0, 4);
-    private List<Integer> activeSongNotes = songSoprano;
-    private double activeOctaveMultiplier = 1.0;
+    // cours
+    private int lessonIndex = 0;
+    private int exampleIndex = 0;
+    private final List<TextView> exampleButtons = new ArrayList<>();
 
+    // exercice
+    private boolean exoBass = false;
+    private int exoCode = Score.code(4, 4, 0);
+
+    // chants
+    private List<Score.Voice> fj = new ArrayList<>();
+    private int songIdx = 0;
+    private TextView btnSong;
+    private int pupitre = 0;
+    private int tempoIdx = 1;
+    private boolean singTimbre = true;
+    private boolean showAllStaves = true;
+    private boolean chantNamesShown = false;
+
+    // voix / parole
     private SpeechRecognizer speechRecognizer;
     private TextToSpeech tts;
     private boolean ttsReady = false;
-    private String currentClef = "𝄞";
     private TextView pendingFeedbackView = null;
-    private static final int REQ_AUDIO = 101;
 
-    private static final String COURS_TEXTE =
-        "Leçon 1 : la portée et la clé de sol. "
-        + "La portée est formée de cinq lignes et de quatre interlignes. On les compte de bas en haut. "
-        + "La clé de sol s'enroule autour de la deuxième ligne : la note placée sur cette ligne s'appelle sol. "
-        + "En descendant d'un cran, on trouve fa, puis mi sur la première ligne. "
-        + "Le do se place sous la portée, sur une petite ligne supplémentaire. "
-        + "Voici la gamme de do : do, ré, mi, fa, sol, la, si. "
-        + "Appuyez sur chaque note pour voir sa place et entendre sa hauteur.";
+    private final Runnable cursorTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (SoundSynthesizer.isPlaying()) {
+                int p = SoundSynthesizer.positionSixteenths();
+                staffView.setCursor(p);
+                if (p >= 0) followCursor(p);
+                handler.postDelayed(this, 40);
+            } else {
+                staffView.setCursor(-1);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        fj = Songs.ALL.get(0).voices;
+        lessonIndex = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("lesson", 0);
+        if (lessonIndex < 0 || lessonIndex >= Lessons.ALL.size()) lessonIndex = 0;
 
         bindViews();
         setupSpeechRecognizer();
@@ -77,8 +129,464 @@ public class MainActivity extends AppCompatActivity {
         setupExoListeners();
         setupChantListeners();
 
+        loadLesson(lessonIndex);
         switchTab(1);
     }
+
+    // ------------------------------------------------------------------ vues et onglets
+
+    private void bindViews() {
+        staffView = findViewById(R.id.musicStaffView);
+        scrollStaff = findViewById(R.id.scrollStaff);
+        scrollMain = findViewById(R.id.scrollMain);
+        tvStaffHeader = findViewById(R.id.tvStaffHeader);
+        tvExoFeedback = findViewById(R.id.tvExoFeedback);
+        tvScore = findViewById(R.id.tvScore);
+        tvChantFeedback = findViewById(R.id.tvChantFeedback);
+        tvChantInfo = findViewById(R.id.tvChantInfo);
+        tvLessonTitle = findViewById(R.id.tvLessonTitle);
+        tvLessonBody = findViewById(R.id.tvLessonBody);
+        tvExampleInfo = findViewById(R.id.tvExampleInfo);
+        btnLessonList = findViewById(R.id.btnLessonList);
+        btnToggleClef = findViewById(R.id.btnToggleClef);
+        btnTimbre = findViewById(R.id.btnTimbre);
+        btnTempo = findViewById(R.id.btnTempo);
+        btnShowAll = findViewById(R.id.btnShowAll);
+        btnSong = findViewById(R.id.btnSong);
+
+        layoutCours = findViewById(R.id.layoutCours);
+        layoutExo = findViewById(R.id.layoutExo);
+        layoutChant = findViewById(R.id.layoutChant);
+        layoutExamples = findViewById(R.id.layoutExamples);
+        layoutLessonNav = findViewById(R.id.layoutLessonNav);
+
+        btnModeCours = findViewById(R.id.btnModeCours);
+        btnModeExo = findViewById(R.id.btnModeExo);
+        btnModeChant = findViewById(R.id.btnModeChant);
+
+        btnModeCours.setOnClickListener(v -> switchTab(1));
+        btnModeExo.setOnClickListener(v -> switchTab(2));
+        btnModeChant.setOnClickListener(v -> switchTab(3));
+    }
+
+    private void switchTab(int newTab) {
+        tab = newTab;
+        stopAudio();
+        if (speechRecognizer != null) speechRecognizer.cancel();
+
+        layoutCours.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        layoutLessonNav.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        layoutExo.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
+        layoutChant.setVisibility(tab == 3 ? View.VISIBLE : View.GONE);
+
+        styleNav(btnModeCours, tab == 1);
+        styleNav(btnModeExo, tab == 2);
+        styleNav(btnModeChant, tab == 3);
+
+        if (tab == 1) {
+            showExample(exampleIndex);
+        } else if (tab == 2) {
+            tvStaffHeader.setText("Exercice : quelle est cette note ?");
+            newExoNote();
+        } else {
+            selectPupitre(pupitre);
+        }
+        scrollMain.scrollTo(0, 0);
+    }
+
+    private void styleNav(TextView item, boolean selected) {
+        item.setBackgroundResource(selected ? R.drawable.nav_selected : 0);
+        item.setTextColor(Color.parseColor(selected ? "#2F6B4F" : "#8A7A4A"));
+    }
+
+    // ------------------------------------------------------------------ audio, curseur, synthèse vocale
+
+    private void stopAudio() {
+        SoundSynthesizer.stop();
+        handler.removeCallbacks(cursorTicker);
+        if (staffView != null) staffView.setCursor(-1);
+        if (tts != null) tts.stop();
+    }
+
+    private void playVoices(List<Score.Voice> voices, int msPerQuarter, boolean sing) {
+        if (tts != null) tts.stop();
+        SoundSynthesizer.play(voices, msPerQuarter, sing);
+        handler.removeCallbacks(cursorTicker);
+        handler.post(cursorTicker);
+    }
+
+    private void followCursor(int sixteenths) {
+        float x = staffView.xOfSixteenths(sixteenths);
+        int target = (int) (x - scrollStaff.getWidth() * 0.35f);
+        scrollStaff.scrollTo(Math.max(0, target), 0);
+    }
+
+    private void setupTts() {
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                int r = tts.setLanguage(Locale.FRENCH);
+                ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
+                tts.setSpeechRate(0.9f);
+            }
+        });
+    }
+
+    /** Lit un long texte en le découpant (la synthèse vocale limite la taille d'un morceau). */
+    private void speakLong(String text) {
+        if (!ttsReady) {
+            Toast.makeText(this, "Voix française indisponible. Installez-la dans Réglages → Synthèse vocale.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        SoundSynthesizer.stop();
+        tts.stop();
+        int i = 0;
+        boolean first = true;
+        while (i < text.length()) {
+            int end = Math.min(text.length(), i + 3000);
+            if (end < text.length()) {
+                int cut = text.lastIndexOf('.', end);
+                if (cut > i + 500) end = cut + 1;
+            }
+            String chunk = text.substring(i, end).trim();
+            if (!chunk.isEmpty()) {
+                tts.speak(chunk, first ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, "cours" + i);
+                first = false;
+            }
+            i = end;
+        }
+    }
+
+    private static String speakable(String html) {
+        String t = Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY).toString();
+        return t.replace("♯", " dièse").replace("♭", " bémol").replace("♮", " bécarre")
+                .replace("→", " vers ").replace("•", "").replace("½", " un demi")
+                .replace("¼", " un quart").replace("×", " fois ").replace("≈", " environ ")
+                .replace("–", ",").replace("—", ",").replace("\n\n", ". ").replace("\n", " ");
+    }
+
+    // ------------------------------------------------------------------ COURS
+
+    private void setupCoursListeners() {
+        findViewById(R.id.btnPrevLesson).setOnClickListener(v -> {
+            if (lessonIndex > 0) loadLesson(lessonIndex - 1);
+        });
+        findViewById(R.id.btnNextLesson).setOnClickListener(v -> {
+            if (lessonIndex < Lessons.ALL.size() - 1) loadLesson(lessonIndex + 1);
+        });
+        btnLessonList.setOnClickListener(v -> {
+            String[] items = new String[Lessons.ALL.size()];
+            for (int i = 0; i < items.length; i++) {
+                items[i] = (i + 1) + ". " + Lessons.ALL.get(i).title;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Choisir une leçon")
+                    .setItems(items, (d, which) -> loadLesson(which))
+                    .show();
+        });
+
+        findViewById(R.id.btnPlayExample).setOnClickListener(v -> {
+            Lessons.Example ex = currentExample();
+            if (ex != null) playVoices(ex.voices, ex.msPerQuarter, ex.sing);
+        });
+        findViewById(R.id.btnStopCours).setOnClickListener(v -> stopAudio());
+
+        findViewById(R.id.btnListenCours).setOnClickListener(v -> {
+            if (tts != null && tts.isSpeaking()) { tts.stop(); return; }
+            Lessons.Lesson l = Lessons.ALL.get(lessonIndex);
+            speakLong("Leçon " + (lessonIndex + 1) + " : " + l.title + ". " + speakable(l.body));
+        });
+
+        int[] btnIds = {R.id.btnDo, R.id.btnRe, R.id.btnMi, R.id.btnFa, R.id.btnSol, R.id.btnLa, R.id.btnSi};
+        for (int i = 0; i < btnIds.length; i++) {
+            final int step = i;
+            findViewById(btnIds[i]).setOnClickListener(v -> {
+                int code = Score.code(4, step, 0);
+                stopAudio();
+                tvStaffHeader.setText("Clavier : " + NOTE_DISPLAY[step]);
+                staffView.setSingle("treble", code, true);
+                scrollStaff.scrollTo(0, 0);
+                if (ttsReady) tts.speak(NOTE_DISPLAY[step], TextToSpeech.QUEUE_FLUSH, null, "note");
+                SoundSynthesizer.playCode(code, 600);
+            });
+        }
+    }
+
+    private void loadLesson(int index) {
+        stopAudio();
+        lessonIndex = index;
+        exampleIndex = 0;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("lesson", index).apply();
+
+        Lessons.Lesson l = Lessons.ALL.get(index);
+        tvLessonTitle.setText("Leçon " + (index + 1) + " · " + l.title);
+        tvLessonBody.setText(Html.fromHtml(l.body, Html.FROM_HTML_MODE_LEGACY));
+        btnLessonList.setText("Leçon " + (index + 1) + " / " + Lessons.ALL.size() + "  ▾");
+        findViewById(R.id.btnPrevLesson).setAlpha(index > 0 ? 1f : 0.35f);
+        findViewById(R.id.btnNextLesson).setAlpha(index < Lessons.ALL.size() - 1 ? 1f : 0.35f);
+
+        buildExampleButtons(l);
+        if (tab == 1) showExample(0);
+        scrollMain.scrollTo(0, 0);
+    }
+
+    private int dp(int v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    private void buildExampleButtons(Lessons.Lesson l) {
+        layoutExamples.removeAllViews();
+        exampleButtons.clear();
+        for (int i = 0; i < l.examples.size(); i++) {
+            final int idx = i;
+            TextView b = new TextView(this);
+            b.setText(l.examples.get(i).label);
+            b.setTextSize(14f);
+            b.setTypeface(b.getTypeface(), android.graphics.Typeface.BOLD);
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            b.setMinHeight(dp(44));
+            b.setPadding(dp(14), dp(8), dp(14), dp(8));
+            b.setClickable(true);
+            b.setFocusable(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(6);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(v -> {
+                stopAudio();
+                showExample(idx);
+            });
+            layoutExamples.addView(b);
+            exampleButtons.add(b);
+        }
+    }
+
+    private Lessons.Example currentExample() {
+        Lessons.Lesson l = Lessons.ALL.get(lessonIndex);
+        if (l.examples.isEmpty()) return null;
+        if (exampleIndex < 0 || exampleIndex >= l.examples.size()) exampleIndex = 0;
+        return l.examples.get(exampleIndex);
+    }
+
+    private void showExample(int index) {
+        Lessons.Lesson l = Lessons.ALL.get(lessonIndex);
+        if (l.examples.isEmpty()) return;
+        exampleIndex = Math.max(0, Math.min(index, l.examples.size() - 1));
+        Lessons.Example ex = l.examples.get(exampleIndex);
+
+        staffView.setVoices(ex.voices, ex.key, ex.time, ex.names, ex.lyrics);
+        scrollStaff.scrollTo(0, 0);
+        tvStaffHeader.setText("Leçon " + (lessonIndex + 1) + " : " + ex.label);
+        tvExampleInfo.setText(ex.info);
+
+        for (int i = 0; i < exampleButtons.size(); i++) {
+            TextView b = exampleButtons.get(i);
+            boolean sel = i == exampleIndex;
+            b.setBackgroundResource(sel ? R.drawable.btn_primary : R.drawable.btn_soft);
+            b.setTextColor(sel ? Color.WHITE : Color.parseColor("#2B2A22"));
+        }
+    }
+
+    // ------------------------------------------------------------------ EXERCICE
+
+    private void setupExoListeners() {
+        findViewById(R.id.btnSpeakNote).setOnClickListener(v -> {
+            isSongModeVoice = false;
+            startVoiceListening(tvExoFeedback);
+        });
+        findViewById(R.id.btnNextNote).setOnClickListener(v -> newExoNote());
+        findViewById(R.id.btnHearNote).setOnClickListener(v -> {
+            stopAudio();
+            SoundSynthesizer.playCode(exoCode, 800);
+        });
+        btnToggleClef.setOnClickListener(v -> {
+            exoBass = !exoBass;
+            btnToggleClef.setText(exoBass ? "Clé de fa" : "Clé de sol");
+            newExoNote();
+        });
+    }
+
+    private void newExoNote() {
+        int d;
+        int code;
+        do {
+            d = exoBass ? -12 + random.nextInt(13) : random.nextInt(13);
+            code = Score.code(4 + Math.floorDiv(d, 7), Math.floorMod(d, 7), 0);
+        } while (code == exoCode);
+        exoCode = code;
+        tvStaffHeader.setText(exoBass ? "Exercice clé de fa : quelle est cette note ?"
+                : "Exercice clé de sol : quelle est cette note ?");
+        staffView.setSingle(exoBass ? "bass" : "treble", exoCode, false);
+        scrollStaff.scrollTo(0, 0);
+        tvExoFeedback.setTextColor(Color.parseColor("#8A7A4A"));
+        tvExoFeedback.setText("Appuyez sur le micro et prononcez la note...");
+    }
+
+    private void evaluateSingleNote(String spoken) {
+        scoreTotal++;
+        int step = Score.step(exoCode);
+        String expected = NOTE_NAMES[step];
+        boolean isMatch = spoken.contains(expected)
+                || (expected.equals("do") && (spoken.contains("dos") || spoken.contains("d'eau")))
+                || (expected.equals("ré") && (spoken.contains("raie") || spoken.contains("rey")))
+                || (expected.equals("mi") && (spoken.contains("mis") || spoken.contains("mie")))
+                || (expected.equals("sol") && (spoken.contains("sole") || spoken.contains("saul")))
+                || (expected.equals("la") && (spoken.contains("là") || spoken.contains("las")))
+                || (expected.equals("si") && (spoken.contains("six") || spoken.contains("scie")));
+
+        if (isMatch) {
+            scoreCorrect++;
+            tvExoFeedback.setTextColor(Color.parseColor("#2E8B57"));
+            tvExoFeedback.setText("✅ Bravo ! Vous avez dit « " + NOTE_DISPLAY[step] + " ».");
+            SoundSynthesizer.playCode(exoCode, 600);
+        } else {
+            tvExoFeedback.setTextColor(Color.parseColor("#D64545"));
+            tvExoFeedback.setText("❌ Entendu : « " + spoken + " ». La bonne note était : " + NOTE_DISPLAY[step]);
+        }
+        tvScore.setText("🔥 " + scoreCorrect + " / " + scoreTotal);
+    }
+
+    // ------------------------------------------------------------------ CHANTS
+
+    private void setupChantListeners() {
+        RadioGroup rg = findViewById(R.id.rgPupitre);
+        rg.setOnCheckedChangeListener((group, checkedId) -> {
+            int idx = 0;
+            if (checkedId == R.id.rbAlto) idx = 1;
+            else if (checkedId == R.id.rbTenor) idx = 2;
+            else if (checkedId == R.id.rbBasse) idx = 3;
+            stopAudio();
+            selectPupitre(idx);
+        });
+
+        findViewById(R.id.btnPlaySong).setOnClickListener(v -> {
+            List<Score.Voice> one = new ArrayList<>();
+            one.add(curVoice());
+            playVoices(one, tempoMs(), singTimbre);
+        });
+        findViewById(R.id.btnPlayAll).setOnClickListener(v ->
+                playVoices(fj, tempoMs(), singTimbre));
+        findViewById(R.id.btnStopChant).setOnClickListener(v -> stopAudio());
+
+        findViewById(R.id.btnReadSongVoice).setOnClickListener(v -> {
+            isSongModeVoice = true;
+            startVoiceListening(tvChantFeedback);
+        });
+        btnShowAll.setOnClickListener(v -> {
+            showAllStaves = !showAllStaves;
+            btnShowAll.setText(showAllStaves ? "👤 Ma portée seule" : "📜 Voir toutes les portées");
+            refreshChantStaff();
+        });
+        btnTimbre.setOnClickListener(v -> {
+            singTimbre = !singTimbre;
+            btnTimbre.setText(singTimbre ? "🗣 Timbre : voix" : "🎹 Timbre : piano");
+        });
+        btnTempo.setOnClickListener(v -> {
+            tempoIdx = (tempoIdx + 1) % TEMPOS.length;
+            btnTempo.setText(TEMPO_LABELS[tempoIdx]);
+        });
+        btnShowAll.setText("👤 Ma portée seule");
+        btnSong.setOnClickListener(v -> {
+            stopAudio();
+            songIdx = (songIdx + 1) % Songs.ALL.size();
+            applySong();
+        });
+        applySong();
+    }
+
+    private Songs.Song song() {
+        return Songs.ALL.get(songIdx);
+    }
+
+    private Score.Voice curVoice() {
+        return fj.get(Math.min(pupitre, fj.size() - 1));
+    }
+
+    /** Durée d'une noire en ms : tempo propre au chant, modulé par le bouton de tempo. */
+    private int tempoMs() {
+        return (int) Math.round(song().msPerQuarter * TEMPOS[tempoIdx] / 650.0);
+    }
+
+    private void applySong() {
+        Songs.Song sg = song();
+        fj = sg.voices;
+        pupitre = 0;
+        showAllStaves = true;
+        chantNamesShown = false;
+        btnSong.setText("🎵 " + sg.title + "  (toucher pour changer)");
+        btnShowAll.setText("👤 Ma portée seule");
+        ((TextView) findViewById(R.id.btnPlayAll)).setText("🎼 Toutes les voix");
+        int[] ids = {R.id.rbSoprano, R.id.rbAlto, R.id.rbTenor, R.id.rbBasse};
+        for (int i = 0; i < ids.length; i++) {
+            TextView rb = findViewById(ids[i]);
+            if (i < fj.size()) {
+                rb.setVisibility(View.VISIBLE);
+                rb.setText(fj.get(i).name);
+            } else {
+                rb.setVisibility(View.GONE);
+            }
+        }
+        ((RadioGroup) findViewById(R.id.rgPupitre)).check(R.id.rbSoprano);
+        selectPupitre(0);
+    }
+
+    private void selectPupitre(int idx) {
+        pupitre = idx;
+        chantNamesShown = false;
+        Songs.Song sg = song();
+        if (sg.satb && idx < PUPITRE_INFO.length) {
+            tvChantInfo.setText(sg.info + "\n" + PUPITRE_INFO[idx]);
+        } else {
+            tvChantInfo.setText(sg.info);
+        }
+        refreshChantStaff();
+    }
+
+    private void refreshChantStaff() {
+        List<Score.Voice> shown = new ArrayList<>();
+        if (showAllStaves) {
+            shown.addAll(fj);
+            tvStaffHeader.setText(song().title + " : toutes les voix (vous : " + curVoice().name + ")");
+        } else {
+            shown.add(curVoice());
+            tvStaffHeader.setText(song().title + " : " + curVoice().name.toUpperCase(Locale.FRENCH));
+        }
+        staffView.setVoices(shown, 0, song().time, chantNamesShown, true);
+        scrollStaff.scrollTo(0, 0);
+    }
+
+    private void evaluateSongReading(String spoken) {
+        List<Integer> expected = Score.sungSteps(curVoice());
+        List<Integer> got = parseSpokenNotes(spoken);
+        int total = expected.size();
+        int good = countOrderedMatches(expected, got);
+        StringBuilder detail = new StringBuilder();
+        for (int i = 0; i < total; i++) {
+            int exp = expected.get(i);
+            boolean ok = i < got.size() && got.get(i) == exp;
+            detail.append(ok ? "✅" : "❌").append(NOTE_DISPLAY[exp]).append(" ");
+        }
+        StringBuilder heard = new StringBuilder();
+        for (int g : got) heard.append(NOTE_DISPLAY[g]).append(" ");
+        String verdict;
+        int color;
+        if (good == total && got.size() == total) {
+            verdict = "🏆 Parfait ! " + good + "/" + total;
+            color = Color.parseColor("#2E8B57");
+        } else if (good * 10 >= total * 7) {
+            verdict = "👍 Presque ! " + good + "/" + total + " notes justes dans l'ordre";
+            color = Color.parseColor("#E08A1E");
+        } else {
+            verdict = "❌ " + good + "/" + total + " notes justes. Réécoutez puis relisez.";
+            color = Color.parseColor("#D64545");
+        }
+        tvChantFeedback.setTextColor(color);
+        tvChantFeedback.setText(verdict + "\nEntendu : " + (got.isEmpty() ? "« " + spoken + " »" : heard.toString().trim())
+                + "\n" + detail.toString().trim());
+        chantNamesShown = true;
+        refreshChantStaff();
+    }
+
+    // ------------------------------------------------------------------ micro et reconnaissance
 
     private boolean hasAudioPermission() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
@@ -101,152 +609,12 @@ public class MainActivity extends AppCompatActivity {
             startActivity(i);
         } else {
             fb.setTextColor(Color.parseColor("#D64545"));
-            fb.setText("🎙️ Le micro est nécessaire pour corriger votre voix. Réessayez et appuyez sur « Autoriser ».");
-        }
-    }
-
-    private void setupTts() {
-        tts = new TextToSpeech(this, status -> {
-            if (status == TextToSpeech.SUCCESS) {
-                int r = tts.setLanguage(Locale.FRENCH);
-                ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
-                tts.setSpeechRate(0.9f);
-            }
-        });
-    }
-
-    private void speak(String text) {
-        if (!ttsReady) {
-            Toast.makeText(this, "Voix française indisponible. Installez-la dans Réglages → Synthèse vocale.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cours");
-    }
-
-    private void bindViews() {
-        staffView = findViewById(R.id.musicStaffView);
-        tvStaffHeader = findViewById(R.id.tvStaffHeader);
-        tvExoFeedback = findViewById(R.id.tvExoFeedback);
-        tvScore = findViewById(R.id.tvScore);
-        tvChantFeedback = findViewById(R.id.tvChantFeedback);
-
-        layoutCours = findViewById(R.id.layoutCours);
-        layoutExo = findViewById(R.id.layoutExo);
-        layoutChant = findViewById(R.id.layoutChant);
-
-        btnModeCours = findViewById(R.id.btnModeCours);
-        btnModeExo = findViewById(R.id.btnModeExo);
-        btnModeChant = findViewById(R.id.btnModeChant);
-
-        btnModeCours.setOnClickListener(v -> switchTab(1));
-        btnModeExo.setOnClickListener(v -> switchTab(2));
-        btnModeChant.setOnClickListener(v -> switchTab(3));
-    }
-
-    private void switchTab(int tab) {
-        if (tab != 1 && tts != null) tts.stop();
-        layoutCours.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
-        layoutExo.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
-        layoutChant.setVisibility(tab == 3 ? View.VISIBLE : View.GONE);
-
-        styleNav(btnModeCours, tab == 1);
-        styleNav(btnModeExo, tab == 2);
-        styleNav(btnModeChant, tab == 3);
-
-        if (tab == 1) {
-            tvStaffHeader.setText("Cours : La gamme de Do en Clé de Sol");
-            staffView.setNotes(Arrays.asList(0, 1, 2, 3, 4, 5, 6), true, "𝄞");
-        } else if (tab == 2) {
-            tvStaffHeader.setText("Exercice Clé de Sol : Quelle est cette note ?");
-            generateRandomNote();
-        } else if (tab == 3) {
-            updatePupitreSelection(R.id.rbSoprano);
-        }
-    }
-
-    private void styleNav(TextView item, boolean selected) {
-        item.setBackgroundResource(selected ? R.drawable.nav_selected : 0);
-        item.setTextColor(Color.parseColor(selected ? "#2F6B4F" : "#8A7A4A"));
-    }
-
-    private void setupCoursListeners() {
-        int[] btnIds = {R.id.btnDo, R.id.btnRe, R.id.btnMi, R.id.btnFa, R.id.btnSol, R.id.btnLa, R.id.btnSi};
-        for (int i = 0; i < btnIds.length; i++) {
-            final int noteIdx = i;
-            findViewById(btnIds[i]).setOnClickListener(v -> {
-                staffView.setNotes(Collections.singletonList(noteIdx), true, "𝄞");
-                if (ttsReady) tts.speak(NOTE_DISPLAY[noteIdx], TextToSpeech.QUEUE_FLUSH, null, "note");
-                SoundSynthesizer.playNote(noteIdx, 1.0, 500);
-            });
-        }
-        findViewById(R.id.btnListenCours).setOnClickListener(v -> {
-            if (tts != null && tts.isSpeaking()) { tts.stop(); return; }
-            speak(COURS_TEXTE);
-        });
-        findViewById(R.id.btnPlayGamme).setOnClickListener(v -> {
-            List<Integer> gamme = Arrays.asList(0, 1, 2, 3, 4, 5, 6);
-            staffView.setNotes(gamme, true, "𝄞");
-            SoundSynthesizer.playSequence(gamme, 1.0, 380);
-        });
-    }
-
-    private void setupExoListeners() {
-        findViewById(R.id.btnSpeakNote).setOnClickListener(v -> {
-            isSongModeVoice = false;
-            startVoiceListening(tvExoFeedback);
-        });
-        findViewById(R.id.btnNextNote).setOnClickListener(v -> generateRandomNote());
-    }
-
-    private void generateRandomNote() {
-        currentTargetNote = new Random().nextInt(7);
-        staffView.setNotes(Collections.singletonList(currentTargetNote), false, "𝄞");
-        tvExoFeedback.setTextColor(Color.parseColor("#8A7A4A"));
-        tvExoFeedback.setText("Appuyez sur le micro et prononcez la note...");
-    }
-
-    private void setupChantListeners() {
-        RadioGroup rgPupitre = findViewById(R.id.rgPupitre);
-        rgPupitre.setOnCheckedChangeListener((group, checkedId) -> updatePupitreSelection(checkedId));
-
-        findViewById(R.id.btnPlaySong).setOnClickListener(v ->
-            SoundSynthesizer.playSequence(activeSongNotes, activeOctaveMultiplier, 350));
-
-        findViewById(R.id.btnReadSongVoice).setOnClickListener(v -> {
-            isSongModeVoice = true;
-            startVoiceListening(tvChantFeedback);
-        });
-    }
-
-    private void updatePupitreSelection(int checkedId) {
-        if (checkedId == R.id.rbSoprano) {
-            activeSongNotes = songSoprano;
-            activeOctaveMultiplier = 1.0;
-            tvStaffHeader.setText("Partition : Pupitre SOPRANO (Clé de Sol)");
-            currentClef = "𝄞";
-            staffView.setNotes(activeSongNotes, false, currentClef);
-        } else if (checkedId == R.id.rbAlto) {
-            activeSongNotes = songAlto;
-            activeOctaveMultiplier = 1.0;
-            tvStaffHeader.setText("Partition : Pupitre ALTO (Clé de Sol)");
-            currentClef = "𝄞";
-            staffView.setNotes(activeSongNotes, false, currentClef);
-        } else if (checkedId == R.id.rbTenor) {
-            activeSongNotes = songTenor;
-            activeOctaveMultiplier = 0.5;
-            tvStaffHeader.setText("Partition : Pupitre TÉNOR (Clé de Sol octaviée)");
-            currentClef = "𝄞";
-            staffView.setNotes(activeSongNotes, false, currentClef);
-        } else if (checkedId == R.id.rbBasse) {
-            activeSongNotes = songBasse;
-            activeOctaveMultiplier = 0.5;
-            tvStaffHeader.setText("Partition : Pupitre BASSE (Clé de Fa)");
-            currentClef = "𝄢";
-            staffView.setNotes(activeSongNotes, false, currentClef);
+            fb.setText("🎙 Le micro est nécessaire pour corriger votre voix. Réessayez et appuyez sur « Autoriser ».");
         }
     }
 
     private void setupSpeechRecognizer() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return;
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
         speechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle params) {}
@@ -279,11 +647,8 @@ public class MainActivity extends AppCompatActivity {
                 ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (matches != null && !matches.isEmpty()) {
                     String spoken = matches.get(0).toLowerCase(Locale.FRENCH);
-                    if (isSongModeVoice) {
-                        evaluateSongReading(spoken);
-                    } else {
-                        evaluateSingleNote(spoken);
-                    }
+                    if (isSongModeVoice) evaluateSongReading(spoken);
+                    else evaluateSingleNote(spoken);
                 }
             }
         });
@@ -297,42 +662,21 @@ public class MainActivity extends AppCompatActivity {
         }
         if (!hasAudioPermission()) {
             pendingFeedbackView = feedbackView;
-            feedbackView.setText("🎙️ Autorisez le micro pour continuer...");
+            feedbackView.setText("🎙 Autorisez le micro pour continuer...");
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
             return;
         }
-        if (tts != null) tts.stop();
+        stopAudio();
+        if (speechRecognizer == null) setupSpeechRecognizer();
+        if (speechRecognizer == null) return;
         speechRecognizer.cancel();
         feedbackView.setTextColor(Color.parseColor("#2F6B4F"));
-        feedbackView.setText("🎙️ Écoute en cours... Prononcez maintenant !");
+        feedbackView.setText("🎙 Écoute en cours... Prononcez maintenant !");
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR");
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         speechRecognizer.startListening(intent);
-    }
-
-    private void evaluateSingleNote(String spoken) {
-        scoreTotal++;
-        String expected = NOTE_NAMES[currentTargetNote];
-        boolean isMatch = spoken.contains(expected)
-                || (expected.equals("do") && (spoken.contains("dos") || spoken.contains("d'eau")))
-                || (expected.equals("ré") && (spoken.contains("raie") || spoken.contains("rey")))
-                || (expected.equals("mi") && (spoken.contains("mis") || spoken.contains("mie")))
-                || (expected.equals("sol") && (spoken.contains("sole") || spoken.contains("saul")))
-                || (expected.equals("la") && (spoken.contains("là") || spoken.contains("las")))
-                || (expected.equals("si") && (spoken.contains("six") || spoken.contains("scie")));
-
-        if (isMatch) {
-            scoreCorrect++;
-            tvExoFeedback.setTextColor(Color.parseColor("#2E8B57"));
-            tvExoFeedback.setText("✅ Bravo ! Vous avez dit « " + NOTE_DISPLAY[currentTargetNote] + " ».");
-            SoundSynthesizer.playNote(currentTargetNote, 1.0, 450);
-        } else {
-            tvExoFeedback.setTextColor(Color.parseColor("#D64545"));
-            tvExoFeedback.setText("❌ Entendu : « " + spoken + " ». La bonne note était : " + NOTE_DISPLAY[currentTargetNote]);
-        }
-        tvScore.setText("🔥 " + scoreCorrect + " / " + scoreTotal);
     }
 
     /** Transforme la phrase entendue en suite de notes (0=Do ... 6=Si), dans l'ordre. */
@@ -371,34 +715,17 @@ public class MainActivity extends AppCompatActivity {
         return dp[expected.size()][got.size()];
     }
 
-    private void evaluateSongReading(String spoken) {
-        List<Integer> got = parseSpokenNotes(spoken);
-        int total = activeSongNotes.size();
-        int good = countOrderedMatches(activeSongNotes, got);
-        StringBuilder detail = new StringBuilder();
-        for (int i = 0; i < total; i++) {
-            int exp = activeSongNotes.get(i);
-            boolean ok = i < got.size() && got.get(i) == exp;
-            detail.append(ok ? "✅" : "❌").append(NOTE_DISPLAY[exp]).append(" ");
-        }
-        StringBuilder heard = new StringBuilder();
-        for (int g : got) heard.append(NOTE_DISPLAY[g]).append(" ");
-        String verdict;
-        int color;
-        if (good == total && got.size() == total) { verdict = "🏆 Parfait ! " + good + "/" + total; color = Color.parseColor("#2E8B57"); }
-        else if (good * 10 >= total * 7) { verdict = "👍 Presque ! " + good + "/" + total + " notes justes dans l'ordre"; color = Color.parseColor("#E08A1E"); }
-        else { verdict = "❌ " + good + "/" + total + " notes justes. Réécoutez puis relisez."; color = Color.parseColor("#D64545"); }
-        tvChantFeedback.setTextColor(color);
-        tvChantFeedback.setText(verdict + "\nEntendu : " + (got.isEmpty() ? "« " + spoken + " »" : heard.toString().trim())
-                + "\n" + detail.toString().trim());
-        staffView.setNotes(activeSongNotes, true, currentClef);
+    @Override
+    protected void onStop() {
+        stopAudio();
+        super.onStop();
     }
 
     @Override
     protected void onDestroy() {
-        if (speechRecognizer != null) {
-            speechRecognizer.destroy();
-        }
+        handler.removeCallbacks(cursorTicker);
+        SoundSynthesizer.stop();
+        if (speechRecognizer != null) speechRecognizer.destroy();
         if (tts != null) {
             tts.stop();
             tts.shutdown();
